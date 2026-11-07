@@ -123,3 +123,13 @@ If you appreciate my current work, you can buy me a cup of coffee ☕️.
 `MPVKit` source alone is licensed under the LGPL v3.0.
 
 `MPVKit` bundles (`frameworks`, `xcframeworks`), which include both `libmpv` and `FFmpeg` libraries, are also licensed under the LGPL v3.0. However, if the source code is built using the optional `enable-gpl` flag or prebuilt binaries with `-GPL` postfix are used, then `MPVKit` bundles become subject to the GPL v3.0.
+
+## MindTV build (this fork)
+
+Branch `zvbi`: MPVKit 1.0.0 with teletext subtitles, for the MindTV Apple TV app.
+
+- **libzvbi 0.2.46** (LGPL-2.0-or-later) built from source, with its GPL-2 sources `packet-830.c`, `pdc.c` and `exp-vtx.c` left out and two of their functions stubbed (`BuildZvbi` in `Sources/BuildScripts/XCFrameworkBuild/main.swift`). The build fails if a GPL object ends up in `libzvbi.a`.
+- **FFmpeg n8.1.2** with `--enable-libzvbi --enable-decoder=libzvbi_teletext` and two patches in `Sources/BuildScripts/patch/FFmpeg/`: teletext pages as stream metadata (`teletext_pages`), and subtitle pages as centred text that clears when the page empties.
+- Released for tvOS and the tvOS simulator only: `make build platform=tvos,tvsimulator` (needs Homebrew autoconf, automake, libtool, gettext, pkg-config, meson, ninja, nasm). The libraries are on the release `1.0.0-mindtv.1`.
+
+The upstream licences apply unchanged: libmpv and FFmpeg LGPL-3.0, libzvbi LGPL-2.0-or-later.
