@@ -31,6 +31,7 @@ do {
     try BuildLittleCms().buildALL()
     try BuildPlacebo().buildALL()
     try BuildDav1d().buildALL()
+    try BuildZvbi().buildALL()
     try BuildFFMPEG().buildALL()
 
     // mpv
@@ -44,7 +45,7 @@ do {
 
 
 enum Library: String, CaseIterable {
-    case libmpv, FFmpeg, libshaderc, vulkan, lcms2, libdovi, openssl, libunibreak, libfreetype, libfribidi, libharfbuzz, libass, libsmbclient, libplacebo, libdav1d, gmp, nettle, gnutls, libuchardet, libbluray, libluajit, libuavs3d
+    case libmpv, FFmpeg, libshaderc, vulkan, lcms2, libdovi, openssl, libunibreak, libfreetype, libfribidi, libharfbuzz, libass, libsmbclient, libplacebo, libdav1d, gmp, nettle, gnutls, libuchardet, libbluray, libluajit, libuavs3d, libzvbi
     var version: String {
         switch self {
         case .libmpv:
@@ -91,6 +92,8 @@ enum Library: String, CaseIterable {
             return "2.1.0-fix"
         case .libuavs3d:
             return "1.2.1-fix"
+        case .libzvbi:     // DVB teletext subtitles (MindTV fork). 0.2.46: "Apply security updates" (NEWS).
+            return "v0.2.46"
         }
     }
 
@@ -140,6 +143,8 @@ enum Library: String, CaseIterable {
             return "https://github.com/mpvkit/libluajit-build/releases/download/\(self.version)/libluajit-all.zip"
         case .libuavs3d:
             return "https://github.com/mpvkit/libuavs3d-build/releases/download/\(self.version)/libuavs3d-all.zip"
+        case .libzvbi:
+            return "https://github.com/zapping-vbi/zvbi"
         }
     }
 
@@ -362,6 +367,14 @@ enum Library: String, CaseIterable {
                     checksum: "https://github.com/mpvkit/libuavs3d-build/releases/download/\(self.version)/Libuavs3d.xcframework.checksum.txt"
                 ),
             ]
+        case .libzvbi:
+            return [
+                .target(
+                    name: "Libzvbi",
+                    url: "https://github.com/mpvkit/MPVKit/releases/download/\(BaseBuild.options.releaseVersion)/Libzvbi.xcframework.zip",
+                    checksum: ""
+                ),
+            ]
         }
     }
 }
@@ -472,9 +485,9 @@ private class BuildFFMPEG: BaseBuild {
 
     override func flagsDependencelibrarys() -> [Library] {
         if BaseBuild.options.enableGPL {
-            return [.gmp, .nettle, .gnutls, .libsmbclient]
+            return [.gmp, .nettle, .gnutls, .libsmbclient, .libzvbi]
         } else {
-            return [.gmp, .nettle, .gnutls]
+            return [.gmp, .nettle, .gnutls, .libzvbi]
         }
     }
 
@@ -508,6 +521,11 @@ private class BuildFFMPEG: BaseBuild {
             if FileManager.default.fileExists(atPath: path.path) {
                 ldFlags.append(contentsOf: ["-lresolv", "-lpthread", "-lz", "-liconv"])
             }
+        }
+        // libzvbi converts teletext character sets with iconv.
+        path = thinDir(library: .libzvbi, platform: platform, arch: arch)
+        if FileManager.default.fileExists(atPath: path.path) {
+            ldFlags.append(contentsOf: ["-liconv", "-lpthread"])
         }
         return ldFlags
     }
@@ -609,7 +627,7 @@ private class BuildFFMPEG: BaseBuild {
         //        if platform == .isimulator || platform == .tvsimulator {
         //            arguments.append("--assert-level=1")
         //        }
-        var dependencyLibrary = [Library.gmp, .gnutls, .libfreetype, .libharfbuzz, .libfribidi, .libass, .vulkan, .libshaderc, .lcms2, .libplacebo, .libdav1d, .libuavs3d]
+        var dependencyLibrary = [Library.gmp, .gnutls, .libfreetype, .libharfbuzz, .libfribidi, .libass, .vulkan, .libshaderc, .lcms2, .libplacebo, .libdav1d, .libuavs3d, .libzvbi]
         if BaseBuild.options.enableGPL {
             dependencyLibrary += [.libsmbclient]
         }
@@ -621,6 +639,8 @@ private class BuildFFMPEG: BaseBuild {
                     arguments.append("--enable-protocol=\(library.rawValue)")
                 } else if library == .libdav1d || library == .libuavs3d {
                     arguments.append("--enable-decoder=\(library.rawValue)")
+                } else if library == .libzvbi {
+                    arguments.append("--enable-decoder=libzvbi_teletext")
                 } else if library == .libass {
                     arguments.append("--enable-filter=ass")
                     arguments.append("--enable-filter=subtitles")
@@ -758,6 +778,138 @@ private class BuildFFMPEG: BaseBuild {
 
 
 
+
+/// libzvbi, built from source: DVB teletext subtitles for ffmpeg's
+/// libzvbi_teletext decoder (MindTV fork). Recipe after
+/// superuser404notfound/FFmpegBuild (LGPL-2.1).
+///
+/// Licence: zvbi's library is LGPL-2+ except packet-830.c and pdc.c (GPL-2)
+/// and exp-vtx.c (GPL-2+). Those are dropped here and the two packet-830.c
+/// entry points packet.c calls are stubbed: ffmpeg's decoder registers only
+/// VBI_EVENT_TTX_PAGE, never the events that reach them. Without this a
+/// static libzvbi would put GPL-2 code into the app.
+private class BuildZvbi: BaseBuild {
+    init() {
+        super.init(library: .libzvbi)
+    }
+
+    /// GNU libtool (as gnubin) and gettext's autopoint, from Homebrew.
+    private lazy var toolPath: String = {
+        let prefix = Utility.shell("brew --prefix", isOutput: true)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "/opt/homebrew"
+        return "\(prefix)/opt/libtool/libexec/gnubin:\(prefix)/opt/gettext/bin:" + BaseBuild.defaultPath
+    }()
+
+    override func beforeBuild() throws {
+        for tool in ["autoreconf", "automake", "glibtoolize", "autopoint"] where Utility.shell("which \(tool)") == nil {
+            Utility.shell("brew install autoconf automake libtool gettext")
+            break
+        }
+        try super.beforeBuild()
+        try removeGPLSources()
+    }
+
+    /// Every build, not only on a fresh clone: a checkout left by an
+    /// interrupted run must never build the GPL files. Idempotent.
+    private func removeGPLSources() throws {
+        let makefile = directoryURL + "src/Makefile.am"
+        guard let data = FileManager.default.contents(atPath: makefile.path),
+              var text = String(data: data, encoding: .utf8)
+        else { throw NSError(domain: "BuildZvbi", code: 1, userInfo: [NSLocalizedDescriptionKey: "src/Makefile.am not found"]) }
+        let before = text
+        let alreadyDone = text.contains("packet-830-stub.c")
+        text = text.replacingOccurrences(of: "packet-830.c packet-830.h \\", with: "packet-830.h packet-830-stub.c \\")
+        text = text.replacingOccurrences(of: "pdc.c pdc.h \\", with: "pdc.h \\")
+        text = text.components(separatedBy: "\n").filter { !$0.contains("exp-vtx.c \\") }.joined(separator: "\n")
+        guard alreadyDone || text != before, !text.contains("packet-830.c"), !text.contains(" pdc.c"), !text.contains("exp-vtx.c") else {
+            throw NSError(domain: "BuildZvbi", code: 2, userInfo: [NSLocalizedDescriptionKey: "zvbi Makefile.am did not take the GPL patch"])
+        }
+        try text.write(toFile: makefile.path, atomically: true, encoding: .utf8)
+        let stub = """
+        /*
+         *  libzvbi -- LGPL stubs for the GPL-2 packet-830.c entry points
+         *
+         *  The GPL-2 sources packet-830.c and pdc.c are left out of this
+         *  build. packet.c references these two functions behind the
+         *  VBI_EVENT_LOCAL_TIME / VBI_EVENT_PROG_ID event masks, which
+         *  ffmpeg's teletext decoder never registers; they report decode
+         *  failure so callers drop the packet.
+         *
+         *  This library is free software; you can redistribute it and/or
+         *  modify it under the terms of the GNU Library General Public
+         *  License as published by the Free Software Foundation; either
+         *  version 2 of the License, or (at your option) any later version.
+         */
+
+        #include <time.h>
+        #include <stdint.h>
+
+        extern int vbi_decode_teletext_8301_local_time (time_t *time, int *seconds_east, const uint8_t *buffer);
+        extern int vbi_decode_teletext_8302_pdc (void *pid, const uint8_t *buffer);
+
+        int vbi_decode_teletext_8301_local_time (time_t *time, int *seconds_east, const uint8_t *buffer)
+        {
+            (void) time; (void) seconds_east; (void) buffer;
+            return 0;
+        }
+
+        int vbi_decode_teletext_8302_pdc (void *pid, const uint8_t *buffer)
+        {
+            (void) pid; (void) buffer;
+            return 0;
+        }
+
+        """
+        try stub.write(toFile: (directoryURL + "src/packet-830-stub.c").path, atomically: true, encoding: .utf8)
+    }
+
+    override func environment(platform: PlatformType, arch: ArchType) -> [String: String] {
+        var environ = super.environment(platform: platform, arch: arch)
+        let base = environ["CFLAGS"] ?? ""
+        // libzvbi's misc.h inline helpers need GNU89 extern-inline under
+        // clang. C only: clang refuses the flag for C++, and configure runs
+        // a C++ preprocessor check with CPPFLAGS.
+        environ["CFLAGS"] = base + " -fno-common -fgnu89-inline"
+        environ["PATH"] = toolPath
+        // AC_FUNC_MALLOC/REALLOC cannot run their probe when cross-compiling
+        // and would substitute rpl_malloc, which libzvbi never provides.
+        environ["ac_cv_func_malloc_0_nonnull"] = "yes"
+        environ["ac_cv_func_realloc_0_nonnull"] = "yes"
+        environ["ac_cv_lib_png_png_destroy_write_struct"] = "no"
+        // configure's preprocessor checks; its /lib/cpp guess does not exist.
+        environ["CPP"] = "/usr/bin/clang -E " + base
+        environ["CXXCPP"] = "/usr/bin/clang++ -E " + base
+        return environ
+    }
+
+    override func arguments(platform: PlatformType, arch: ArchType) -> [String] {
+        [
+            "--host=\(arch == .x86_64 ? "x86_64" : "aarch64")-apple-darwin",
+            "--enable-static", "--disable-shared", "--disable-nls", "--disable-tests", "--disable-examples",
+            "--without-doxygen", "--without-x", "--disable-dvb", "--disable-v4l", "--disable-bktr", "--disable-proxy",
+        ]
+    }
+
+    /// Only src/: the library. The rest (tests, examples, contrib) is not built.
+    override func build(platform: PlatformType, arch: ArchType) throws {
+        let buildURL = scratch(platform: platform, arch: arch)
+        try? FileManager.default.removeItem(at: buildURL)
+        try FileManager.default.createDirectory(at: buildURL, withIntermediateDirectories: true, attributes: nil)
+        let environ = environment(platform: platform, arch: arch)
+        try configure(buildURL: buildURL, environ: environ, platform: platform, arch: arch)
+        try Utility.launch(path: "/usr/bin/make", arguments: ["-C", "src", "-j8"], currentDirectoryURL: buildURL, environment: environ)
+        try Utility.launch(path: "/usr/bin/make", arguments: ["-C", "src", "install"], currentDirectoryURL: buildURL, environment: environ)
+        try Utility.launch(path: "/usr/bin/make", arguments: ["install-pkgconfigDATA"], currentDirectoryURL: buildURL, environment: environ)
+        // The licence holds only if the GPL objects are really absent.
+        let archive = thinDir(platform: platform, arch: arch) + ["lib", "libzvbi.a"]
+        let members = try Utility.launch(path: "/usr/bin/ar", arguments: ["-t", archive.path], isOutput: true)
+            .split(separator: "\n").map(String.init)
+        guard members.contains("packet-830-stub.o"),
+              !members.contains(where: { ["packet-830.o", "pdc.o", "exp-vtx.o"].contains($0) })
+        else {
+            throw NSError(domain: "BuildZvbi", code: 3, userInfo: [NSLocalizedDescriptionKey: "libzvbi.a contains GPL objects: \(members)"])
+        }
+    }
+}
 
 private class BuildBluray: ZipBaseBuild {
     init() {

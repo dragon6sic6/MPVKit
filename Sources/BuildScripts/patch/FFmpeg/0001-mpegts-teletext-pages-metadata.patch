@@ -1,0 +1,38 @@
+--- a/libavformat/mpegts.c
++++ b/libavformat/mpegts.c
+@@ -2100,6 +2100,11 @@
+                 return AVERROR_INVALIDDATA;
+ 
+             if (language_count > 0) {
++                /* Modified by MindTV, 7 Nov 2026: each entry's language, type and page as stream
++                 * metadata, "swe:2:199,nor:2:299", so a player can pick the
++                 * subtitle page in the viewer's language (the pages live
++                 * only in extradata, which players do not expose). */
++                char pages[64 * 12] = { 0 };
+                 /* 4 bytes per language code (3 bytes) with comma or NUL byte should fit language buffer */
+                 av_assert0(language_count <= sizeof(language) / 4);
+ 
+@@ -2123,11 +2128,23 @@
+                     memcpy(extradata, *pp, 2);
+                     extradata += 2;
+ 
++                    if (*pp + 1 < desc_end) {
++                        size_t used  = strlen(pages);
++                        int type     = (*pp)[0] >> 3;
++                        int magazine = (*pp)[0] & 7;
++                        if (used < sizeof(pages) - 16)
++                            snprintf(pages + used, sizeof(pages) - used, "%s%c%c%c:%d:%d%02x", i ? "," : "",
++                                     language[i * 4 + 0], language[i * 4 + 1], language[i * 4 + 2],
++                                     type, magazine ? magazine : 8, (*pp)[1]);
++                    }
++
+                     *pp += 2;
+                 }
+ 
+                 language[i * 4 - 1] = 0;
+                 av_dict_set(&st->metadata, "language", language, 0);
++                if (pages[0])
++                    av_dict_set(&st->metadata, "teletext_pages", pages, 0);
+                 sti->need_context_update = 1;
+             }
+         }
