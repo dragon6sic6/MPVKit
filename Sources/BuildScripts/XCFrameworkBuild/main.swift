@@ -696,6 +696,10 @@ private class BuildFFMPEG: BaseBuild {
         "--enable-muxer=flac", "--enable-muxer=dash", "--enable-muxer=hevc",
         "--enable-muxer=m4v", "--enable-muxer=matroska", "--enable-muxer=mov", "--enable-muxer=mp4",
         "--enable-muxer=mpegts", "--enable-muxer=webm*",
+        // MindTV: mpv's audio passthrough (audio-spdif) wraps Dolby Digital
+        // Plus in IEC 61937 with this muxer; without it the spdif decoder
+        // fails silently and no sound plays. For Dolby Atmos (ao=avplayer).
+        "--enable-muxer=spdif",
         // ./configure --list-encoders
         "--disable-encoders",
         "--enable-encoder=aac", "--enable-encoder=alac", "--enable-encoder=flac", "--enable-encoder=pcm*",
