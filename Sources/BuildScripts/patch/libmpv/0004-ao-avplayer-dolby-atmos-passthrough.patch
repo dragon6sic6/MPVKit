@@ -43,10 +43,10 @@ index 8d4eb4d..694ad19 100644
      } else {
 diff --git a/audio/out/ao_avplayer.m b/audio/out/ao_avplayer.m
 new file mode 100644
-index 0000000..fd8e3a4
+index 0000000..c58f806
 --- /dev/null
 +++ b/audio/out/ao_avplayer.m
-@@ -0,0 +1,811 @@
+@@ -0,0 +1,903 @@
 +/*
 + * Dolby Digital Plus (E-AC-3) through AVPlayer, for Dolby Atmos on tvOS.
 + *
@@ -101,6 +101,10 @@ index 0000000..fd8e3a4
 +#define REQUEST_GRACE_NS MP_TIME_S_TO_NS(4)
 +// The playhead must move this soon after play.
 +#define START_GRACE_NS  MP_TIME_S_TO_NS(5)
++// The item must become ready to play this soon after it is made.
++#define READY_GRACE_NS  MP_TIME_S_TO_NS(6)
++// Playing, data in hand, and the playhead still: AVPlayer has stopped.
++#define STILL_FAIL_NS   MP_TIME_S_TO_NS(5)
 +// Kept behind the loader's read position (AVPlayer re-reads the start).
 +#define KEEP_BYTES      (2 * 1024 * 1024)
 +// A read this far past what has been written is not playback.
@@ -122,13 +126,16 @@ index 0000000..fd8e3a4
 +    AVPlayer *player;
 +    AVPlayerItem *item;
 +    AVURLAsset *asset;
++    id loader;                  // the asset's delegate, held as long as it is
 +}
 +@end
 +@implementation MPAVPSession
 +- (void)dealloc {
++    [asset.resourceLoader setDelegate:nil queue:NULL];
 +    [player release];
 +    [item release];
 +    [asset release];
++    [loader release];
 +    [super dealloc];
 +}
 +@end
@@ -161,7 +168,7 @@ index 0000000..fd8e3a4
 +    bool creating;
 +
 +    bool started, paused, eof, play_asked, playing, failed;
-+    int64_t created_ns, play_ns, last_head_ns;
++    int64_t created_ns, play_ns, last_head_ns, head_moved_ns, replay_ns;
 +    int64_t bursts, logged_ns;
 +    // Since the last report: the least lead, pulls that found nothing,
 +    // and the transport's waits.
@@ -175,18 +182,24 @@ index 0000000..fd8e3a4
 +
 +static void tick(struct ao *ao);
 +static void fail(struct ao *ao, const char *why);
++static void timer_set(struct priv *p, bool on);
++static void reset_state(struct ao *ao);
 +
 +// --- elementary stream --------------------------------------------------
 +
-+static void es_append(struct priv *p, const uint8_t *data, int len)
++static bool es_append(struct priv *p, const uint8_t *data, int len)
 +{
 +    if (p->es_len + len > p->es_cap) {
 +        int64_t cap = MPMAX(p->es_cap * 2, p->es_len + len + 65536);
-+        p->es = realloc(p->es, cap);
++        uint8_t *es = realloc(p->es, cap);
++        if (!es)
++            return false;
++        p->es = es;
 +        p->es_cap = cap;
 +    }
 +    memcpy(p->es + p->es_len, data, len);
 +    p->es_len += len;
++    return true;
 +}
 +
 +static void es_trim(struct priv *p)
@@ -340,7 +353,7 @@ index 0000000..fd8e3a4
 +        }
 +        int pc = s[4] | (s[5] << 8);
 +        int pd = s[6] | (s[7] << 8);
-+        int type = pc & 0x1F;
++        int type = pc & 0x7F;
 +        if (type != 21) {           // not E-AC-3 (pause or null burst)
 +            i += 8;
 +            continue;
@@ -358,8 +371,11 @@ index 0000000..fd8e3a4
 +                swapped[k + 1] = payload[done + k];
 +            }
 +            int keep = MPMIN(n, pd - done);
-+            if (keep > 0)
-+                es_append(p, swapped, keep);
++            if (keep > 0 && !es_append(p, swapped, keep)) {
++                fail(ao, "out of memory");
++                p->stash_len = 0;
++                return;
++            }
 +            done += n;
 +        }
 +        p->written_ns += payload_duration_ns(p->es + first, (int)(p->es_len - first));
@@ -459,6 +475,8 @@ index 0000000..fd8e3a4
 +    p->creating = true;
 +    p->created_ns = mp_time_ns();
 +    int generation = p->generation;
++    // Neither block below may capture p: the output can be freed before
++    // the main thread gets to them.
 +    MPAVPLoader *loader = [p->loader retain];
 +    dispatch_queue_t queue = p->queue;
 +    // AVPlayer attaches its item on the main thread. Never waited for: the
@@ -467,14 +485,18 @@ index 0000000..fd8e3a4
 +        MPAVPSession *session = [[MPAVPSession alloc] init];
 +        NSString *url = [NSString stringWithFormat:@"mpvavp://g%d/audio.ec3", generation];
 +        session->asset = [[AVURLAsset alloc] initWithURL:[NSURL URLWithString:url] options:nil];
++        session->loader = [loader retain];
 +        [session->asset.resourceLoader setDelegate:loader queue:queue];
 +        session->item = [[AVPlayerItem alloc] initWithAsset:session->asset];
 +        session->player = [[AVPlayer alloc] initWithPlayerItem:session->item];
 +        session->player.automaticallyWaitsToMinimizeStalling = NO;
 +        dispatch_async(queue, ^{
-+            if (p->generation == generation && p->creating) {
-+                p->session = session;           // takes the alloc's retain
-+                p->creating = false;
++            // loader->ao is cleared on this queue before the output is
++            // freed: past that, p is gone and must not be touched.
++            struct priv *live = loader->ao ? loader->ao->priv : NULL;
++            if (live && live->generation == generation && live->creating) {
++                live->session = session;        // takes the alloc's retain
++                live->creating = false;
 +            } else {
 +                dispatch_async(dispatch_get_main_queue(), ^{
 +                    [session->player pause];
@@ -526,7 +548,7 @@ index 0000000..fd8e3a4
 +        p->min_lead_ns = MPMIN(p->min_lead_ns, p->written_ns - head);
 +    if (!p->pull)
 +        p->pull = malloc(BURST_FRAMES * ao->sstride);
-+    while (!p->eof && p->written_ns - paced < lead) {
++    while (!p->eof && !p->failed && p->written_ns - paced < lead) {
 +        // When this burst will be heard: from the playhead once it moves,
 +        // estimated before.
 +        int64_t heard;
@@ -537,6 +559,8 @@ index 0000000..fd8e3a4
 +                : now + MPMAX(0, START_MIN_NS - p->written_ns) + PREROLL_NS;
 +            heard = start + p->written_ns;
 +        }
++        // mpv wants the time its last sample is heard, not its first.
++        heard += (int64_t)BURST_FRAMES * 1000000000LL / ao->samplerate;
 +        void *data[1] = {p->pull};
 +        bool eof = false;
 +        int frames = ao_read_data(ao, data, BURST_FRAMES, heard, &eof, false, false);
@@ -554,11 +578,13 @@ index 0000000..fd8e3a4
 +static void tick(struct ao *ao)
 +{
 +    struct priv *p = ao->priv;
++    int64_t now = mp_time_ns();
 +    if (!p->started || p->paused || p->failed)
 +        return;
-+    int64_t now = mp_time_ns();
 +
 +    pull(ao, now);
++    if (p->failed)
++        return;
 +
 +    // Only Dolby Atmos goes through AVPlayer; any other Dolby Digital Plus
 +    // is decoded to PCM as before (5.1), which is what the viewer asked
@@ -580,6 +606,11 @@ index 0000000..fd8e3a4
 +
 +    if (!p->session)
 +        return;
++    // mpv has read its last burst; AVPlayer plays out the rest, up to 4 s
++    // (gapless-audio=weak lets it: mpv does not reset the output at its end
++    // of file). Running dry there is the end, not a failure.
++    if (p->eof && p->playing)
++        return;
 +    AVPlayerItem *item = p->session->item;
 +    if (item.status == AVPlayerItemStatusFailed) {
 +        fail(ao, item.error.localizedDescription.UTF8String ?: "item failed");
@@ -587,6 +618,11 @@ index 0000000..fd8e3a4
 +    }
 +    if (p->served_to == 0 && now - p->created_ns > REQUEST_GRACE_NS) {
 +        fail(ao, "AVPlayer never asked for the stream");
++        return;
++    }
++    if (!p->play_asked && item.status != AVPlayerItemStatusReadyToPlay
++        && now - p->created_ns > READY_GRACE_NS) {
++        fail(ao, "AVPlayer never became ready");
 +        return;
 +    }
 +    if (!p->ready_logged && item.status == AVPlayerItemStatusReadyToPlay) {
@@ -605,6 +641,30 @@ index 0000000..fd8e3a4
 +                    p->es_len ? (double)(p->served_to - p->es_base) / p->es_len : 0);
 +        }
 +        p->waiting = waiting;
++
++        // AVPlayer stops by itself (rate 0) when its buffer runs dry with
++        // automaticallyWaitsToMinimizeStalling off, and after an audio
++        // interruption or a route change. mpv's clock would stop with it:
++        // picture without sound. Ask it to play again; if the playhead stays
++        // still with data in hand, give the film to PCM decoding.
++        int64_t head = playhead_ns(p);
++        int64_t lead = p->written_ns - head;
++        // Stillness counts only while there is data to play: after a dry
++        // spell, the first pull must not read as five still seconds.
++        if (head != p->last_head_ns || lead <= MP_TIME_S_TO_NS(1)) {
++            p->last_head_ns = head;
++            p->head_moved_ns = now;
++        }
++        if (status == AVPlayerTimeControlStatusPaused && lead > MP_TIME_MS_TO_NS(500)
++            && now - p->replay_ns > MP_TIME_S_TO_NS(1)) {
++            p->replay_ns = now;
++            MP_WARN(ao, "AVPlayer stopped by itself, lead %.2f s: playing again\n", lead / 1e9);
++            set_rate(p, true);
++        }
++        if (lead > MP_TIME_S_TO_NS(1) && now - p->head_moved_ns > STILL_FAIL_NS) {
++            fail(ao, "the playhead stopped");
++            return;
++        }
 +    }
 +    if (!p->play_asked && item.status == AVPlayerItemStatusReadyToPlay
 +        && (p->written_ns >= START_MIN_NS || p->eof)) {
@@ -619,6 +679,7 @@ index 0000000..fd8e3a4
 +        if (head > 0) {
 +            p->playing = true;
 +            p->last_head_ns = head;
++            p->head_moved_ns = now;
 +            MP_WARN(ao, "sound started %.0f ms after play\n", (now - p->play_ns) / 1e6);
 +        } else if (now - p->play_ns > START_GRACE_NS) {
 +            fail(ao, "the playhead never moved");
@@ -691,6 +752,8 @@ index 0000000..fd8e3a4
 +{
 +    struct priv *p = ao->priv;
 +    dispatch_sync(p->queue, ^{
++        if (p->eof)
++            reset_state(ao);            // the next file, with gapless audio
 +        p->started = true;
 +        p->paused = false;
 +        timer_set(p, true);
@@ -714,7 +777,17 @@ index 0000000..fd8e3a4
 +        p->paused = paused;
 +        if (p->play_asked)
 +            set_rate(p, !paused);
-+        // The playhead stops; the clock restarts from it when resumed.
++        // The playhead stops; the clock restarts from it when resumed, and
++        // the time it has to move again starts over.
++        if (!paused) {
++            int64_t now = mp_time_ns();
++            p->head_moved_ns = now;
++            p->replay_ns = now;         // play is on its way: not "stopped"
++            if (p->play_asked && !p->playing)
++                p->play_ns = now;
++            if (!p->play_asked)
++                p->created_ns = now;    // the grace to become ready starts over
++        }
 +    });
 +    return true;
 +}
@@ -730,8 +803,19 @@ index 0000000..fd8e3a4
 +    shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request
 +{
 +    // On the output's queue (the delegate queue).
++    @autoreleasepool {
 +    if (!ao)
 +        return NO;
++    {
++        // An asset from before a seek may still ask: its data is gone.
++        struct priv *p = ao->priv;
++        NSString *host = request.request.URL.host;
++        NSString *mine = [NSString stringWithFormat:@"g%d", p->generation];
++        if (![host isEqualToString:mine]) {
++            [request finishLoadingWithError:[NSError errorWithDomain:NSPOSIXErrorDomain code:ECANCELED userInfo:nil]];
++            return YES;
++        }
++    }
 +    AVAssetResourceLoadingContentInformationRequest *info = request.contentInformationRequest;
 +    if (info) {
 +        // The UTI routes the stream into the system's Dolby decoder. The
@@ -758,6 +842,7 @@ index 0000000..fd8e3a4
 +        [request finishLoading];
 +    }
 +    return YES;
++    }
 +}
 +
 +- (void)resourceLoader:(AVAssetResourceLoader *)resourceLoader
@@ -800,12 +885,15 @@ index 0000000..fd8e3a4
 +    [session setCategory:AVAudioSessionCategoryPlayback error:nil];
 +    [session setMode:AVAudioSessionModeMoviePlayback error:nil];
 +    [session setActive:YES error:nil];
++    // ao_avfoundation leaves its own choice (at most 5.1) behind; AVPlayer
++    // needs the route's full width for Dolby Atmos.
++    [session setPreferredOutputNumberOfChannels:session.maximumOutputNumberOfChannels error:nil];
 +
 +    p->queue = dispatch_queue_create("mpv avplayer",
 +        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 +    p->timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, p->queue);
 +    dispatch_source_set_timer(p->timer, dispatch_time(DISPATCH_TIME_NOW, TICK_NS), TICK_NS, TICK_NS / 4);
-+    dispatch_source_set_event_handler(p->timer, ^{ tick(ao); });
++    dispatch_source_set_event_handler(p->timer, ^{ @autoreleasepool { tick(ao); } });
 +
 +    p->min_lead_ns = INT64_MAX;
 +    p->atmos = -1;
@@ -818,7 +906,11 @@ index 0000000..fd8e3a4
 +    // init returns, and a buffer sized from it here was 0 bytes and
 +    // overwritten (12 nov: two crashes in unrelated code).
 +
-+    // Two seconds of bursts may be in flight in mpv's buffer.
++    // Two seconds of bursts may be in flight in mpv's buffer. Less than the
++    // 4 s this output feeds ahead, so the first fill after a seek empties it
++    // and mpv logs an underrun it recovers from at once; measured with sound
++    // 0.3 s after play (12 nov). A larger queue makes every start and seek
++    // wait for it to fill (agent review).
 +    ao->device_buffer = ao->samplerate * 2;
 +
 +    MP_VERBOSE(ao, "Dolby Digital Plus passthrough output ready (%d Hz carrier)\n", ao->samplerate);

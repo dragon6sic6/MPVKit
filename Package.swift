@@ -167,38 +167,38 @@ let package = Package(
 
         .binaryTarget(
             name: "Libavcodec",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libavcodec.xcframework.zip",
-            checksum: "5a7bac299285cd71b30496a3c4cda7c02b8b8a6cdaf960c74d79c42dddcd5a1d"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libavcodec.xcframework.zip",
+            checksum: "d389f6f6f49ece6255630ea9502dc51145239d5e3d1dcbc8f82af0400860e101"
         ),
         .binaryTarget(
             name: "Libavdevice",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libavdevice.xcframework.zip",
-            checksum: "ce43f28984f9785319e51aaddb15c11c1c00850ec26b13c70e8c68ed46aa1d7b"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libavdevice.xcframework.zip",
+            checksum: "d25414a3d70d7b24a1c1d545dd7ae71dce99e705a1e37268401e42a31fe4af45"
         ),
         .binaryTarget(
             name: "Libavformat",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libavformat.xcframework.zip",
-            checksum: "0628f192bbb8c1b9a48995a0bb0c8a59594aceebb76db12a98af4ad33b54d371"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libavformat.xcframework.zip",
+            checksum: "c0076f34cabeea06317dcfd2f1d27f5e6f1220904a294bad3c34292b70941572"
         ),
         .binaryTarget(
             name: "Libavfilter",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libavfilter.xcframework.zip",
-            checksum: "a0adf7c58b95948d1d1fae8433b48f4e53adeba77b936dc857983dbf29160653"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libavfilter.xcframework.zip",
+            checksum: "d6325c4ee52be62bcb8701f8f3893239a692387312899c1964253a71cfb3e0be"
         ),
         .binaryTarget(
             name: "Libavutil",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libavutil.xcframework.zip",
-            checksum: "e19b01f9efb0286850ce05620d6810825f832ba75160201eab46e172bfbfad04"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libavutil.xcframework.zip",
+            checksum: "b5d092263b2dc4748ef8f175e6742ee01594fc272b4694dcb959e4a9cab57b17"
         ),
         .binaryTarget(
             name: "Libswresample",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libswresample.xcframework.zip",
-            checksum: "85e6740d4dfb670c914696418b57205233bcbdfbd0a103fd5fd7696e7126fb65"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libswresample.xcframework.zip",
+            checksum: "d0bffb6b2f78aa9e08151536eeb8b779158599a85242ba37af4df1acd44e8285"
         ),
         .binaryTarget(
             name: "Libswscale",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libswscale.xcframework.zip",
-            checksum: "d98c2babc662873cb8f194408dd15a47c07c2e7f215c153e6a070e5a8629a313"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libswscale.xcframework.zip",
+            checksum: "9810c6c57181cd41fa98011eae0015b609098df31a6956cf486a0fb785aa8a03"
         ),
 
         .binaryTarget(
@@ -215,15 +215,15 @@ let package = Package(
 
         .binaryTarget(
             name: "Libmpv",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libmpv.xcframework.zip",
-            checksum: "94e377a6ef7c44aab9d67e876c9aba1c682095004bd038a1986ec352d3c9a972"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libmpv.xcframework.zip",
+            checksum: "968083e95101e8dbf08025bc59de3121b44d9c31f7371f7ecd0bc07ba94efbae"
         ),
         // MindTV: libzvbi for ffmpeg's teletext subtitle decoder (LGPL,
         // GPL sources removed; see Sources/BuildScripts BuildZvbi).
         .binaryTarget(
             name: "Libzvbi",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.1/Libzvbi.xcframework.zip",
-            checksum: "d417b5d8d8e06692a3f2a95287a699f3c19ba6e79d0948cb0f655221814c2f59"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.2/Libzvbi.xcframework.zip",
+            checksum: "ecd940f858564232f37c097751dc1f4c540e4487f7cca48fb0618ecddcb30480"
         ),
         //AUTO_GENERATE_TARGETS_END//
     ]

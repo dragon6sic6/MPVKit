@@ -126,10 +126,11 @@ If you appreciate my current work, you can buy me a cup of coffee ☕️.
 
 ## MindTV build (this fork)
 
-Branch `zvbi`: MPVKit 1.0.0 with teletext subtitles, for the MindTV Apple TV app.
+Branch `atmos` (from `zvbi`): MPVKit 1.0.0 with teletext subtitles and Dolby Atmos passthrough, for the MindTV Apple TV app.
 
 - **libzvbi 0.2.46** (LGPL-2.0-or-later) built from source, with its GPL-2 sources `packet-830.c`, `pdc.c` and `exp-vtx.c` left out and two of their functions stubbed (`BuildZvbi` in `Sources/BuildScripts/XCFrameworkBuild/main.swift`). The build fails if a GPL object ends up in `libzvbi.a`.
-- **FFmpeg n8.1.2** with `--enable-libzvbi --enable-decoder=libzvbi_teletext` and two patches in `Sources/BuildScripts/patch/FFmpeg/`: teletext pages as stream metadata (`teletext_pages`), and subtitle pages as centred text that clears when the page empties.
-- Released for tvOS and the tvOS simulator only: `make build platform=tvos,tvsimulator` (needs Homebrew autoconf, automake, libtool, gettext, pkg-config, meson, ninja, nasm). The libraries are on the release `1.0.0-mindtv.1`.
+- **FFmpeg n8.1.2** with `--enable-libzvbi --enable-decoder=libzvbi_teletext` and two patches in `Sources/BuildScripts/patch/FFmpeg/`: teletext pages as stream metadata (`teletext_pages`), and subtitle pages as centred text that clears when the page empties. Also `--enable-muxer=spdif`, which mpv's `audio-spdif` needs.
+- **libmpv**: an audio output, `ao_avplayer` (`Sources/BuildScripts/patch/libmpv/0004-ao-avplayer-dolby-atmos-passthrough.patch`, LGPL-2.1-or-later, written for MindTV), that unwraps mpv's IEC 61937 Dolby Digital Plus bursts and plays the stream through AVPlayer, the one way tvOS sends Dolby Atmos on; tracks without Atmos are handed back to be decoded. `ao_audiounit` refuses SPDIF so mpv falls back to PCM.
+- Released for tvOS and the tvOS simulator only: `make build platform=tvos,tvsimulator` (needs Homebrew autoconf, automake, libtool, gettext, pkg-config, meson, ninja, nasm). The libraries are on the release `1.0.0-mindtv.2` (`1.0.0-mindtv.1`: teletext only).
 
 The upstream licences apply unchanged: libmpv and FFmpeg LGPL-3.0, libzvbi LGPL-2.0-or-later.
