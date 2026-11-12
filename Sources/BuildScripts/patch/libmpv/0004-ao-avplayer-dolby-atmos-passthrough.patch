@@ -43,10 +43,10 @@ index 8d4eb4d..694ad19 100644
      } else {
 diff --git a/audio/out/ao_avplayer.m b/audio/out/ao_avplayer.m
 new file mode 100644
-index 0000000..09c36bb
+index 0000000..fd8e3a4
 --- /dev/null
 +++ b/audio/out/ao_avplayer.m
-@@ -0,0 +1,695 @@
+@@ -0,0 +1,811 @@
 +/*
 + * Dolby Digital Plus (E-AC-3) through AVPlayer, for Dolby Atmos on tvOS.
 + *
@@ -112,6 +112,10 @@ index 0000000..09c36bb
 +#define REFUSE_NS       MP_TIME_S_TO_NS(60)
 +
 +static _Atomic int64_t refused_until_ns;
++// A track without Atmos is handed to PCM decoding: every attempt in the
++// reload that follows at once is refused, nothing after it.
++static _Atomic int64_t pcm_until_ns;
++#define PCM_HANDOFF_NS  MP_TIME_S_TO_NS(3)
 +
 +@interface MPAVPSession : NSObject {
 +@public
@@ -164,6 +168,8 @@ index 0000000..09c36bb
 +    int64_t min_lead_ns;
 +    int empty_pulls, waits;
 +    bool ready_logged, waiting;
++    int atmos;                  // -1 not yet known, 0 no, 1 yes
++    int atmos_tries;
 +    int requests_logged;
 +};
 +
@@ -228,6 +234,90 @@ index 0000000..09c36bb
 +    return ns;
 +}
 +
++// --- is it Dolby Atmos? --------------------------------------------------
++
++struct bits { const uint8_t *b; int len, pos; bool bad; };
++
++static int rd(struct bits *r, int n)
++{
++    int v = 0;
++    for (int i = 0; i < n; i++) {
++        if (r->pos >= r->len * 8) { r->bad = true; return 0; }
++        v = (v << 1) | ((r->b[r->pos / 8] >> (7 - r->pos % 8)) & 1);
++        r->pos++;
++    }
++    return v;
++}
++
++// 1 when the frame at b is an independent E-AC-3 frame flagging joint
++// object coding (flag_ec3_extension_type_a, the lowest bit of the first
++// byte of addbsi, ETSI TS 102 366 annex E — the bit FFmpeg reports as
++// "Dolby Digital Plus + Dolby Atmos"), 0 when it is one without it, -1 when
++// it is not a frame that says (dependent, or unreadable).
++static int frame_atmos(const uint8_t *b, int len)
++{
++    if (len < 8 || b[0] != 0x0B || b[1] != 0x77)
++        return -1;
++    struct bits r = {b, len, 16, false};
++    int strmtyp = rd(&r, 2);
++    rd(&r, 3);                                  // substreamid
++    rd(&r, 11);                                 // frmsiz
++    int fscod = rd(&r, 2), blocks = 6;
++    if (fscod == 3) rd(&r, 2);
++    else blocks = (int[]){1, 2, 3, 6}[rd(&r, 2)];
++    int acmod = rd(&r, 3), lfeon = rd(&r, 1), bsid = rd(&r, 5);
++    if (bsid != 16 || strmtyp == 1 || strmtyp == 3)
++        return -1;
++    int programmes = acmod == 0 ? 2 : 1;
++    for (int i = 0; i < programmes; i++) {
++        rd(&r, 5);                              // dialnorm
++        if (rd(&r, 1)) rd(&r, 8);               // compre, compr
++    }
++    if (rd(&r, 1)) {                            // mixmdate
++        if (acmod > 2) rd(&r, 2);
++        if ((acmod & 1) && acmod > 2) rd(&r, 6);
++        if (acmod & 4) rd(&r, 6);
++        if (lfeon && rd(&r, 1)) rd(&r, 5);
++        if (strmtyp == 0) {
++            for (int i = 0; i < programmes; i++)
++                if (rd(&r, 1)) rd(&r, 6);       // pgmscl
++            if (rd(&r, 1)) rd(&r, 6);           // extpgmscl
++            int mixdef = rd(&r, 2);
++            if (mixdef == 1) rd(&r, 5);
++            else if (mixdef == 2) rd(&r, 12);
++            else if (mixdef == 3) { int n = rd(&r, 5); for (int i = 0; i < n + 2; i++) rd(&r, 8); }
++            if (acmod < 2)
++                for (int i = 0; i < programmes; i++)
++                    if (rd(&r, 1)) rd(&r, 14);  // paninfo
++            if (rd(&r, 1)) {                    // frmmixcfginfoe
++                for (int i = 0; i < blocks; i++) {
++                    if (blocks == 1) rd(&r, 5);
++                    else if (rd(&r, 1)) rd(&r, 5);
++                }
++            }
++        }
++    }
++    if (rd(&r, 1)) {                            // infomdate
++        rd(&r, 5);
++        if (acmod == 2) rd(&r, 4);
++        if (acmod >= 6) rd(&r, 2);
++        for (int i = 0; i < programmes; i++)
++            if (rd(&r, 1)) rd(&r, 8);
++        if (fscod < 3) rd(&r, 1);
++    }
++    if (strmtyp == 0 && blocks != 6) rd(&r, 1); // convsync
++    if (strmtyp == 2) {
++        if (blocks == 6) rd(&r, 6);
++        else if (rd(&r, 1)) rd(&r, 6);
++    }
++    int atmos = 0;
++    if (rd(&r, 1)) {                            // addbsie
++        rd(&r, 6);                              // addbsil
++        atmos = rd(&r, 8) & 1;
++    }
++    return r.bad ? -1 : atmos;
++}
++
 +// IEC 61937 bursts (16-bit little-endian words, payload byte-swapped) back
 +// to the E-AC-3 bitstream.
 +static void unwrap(struct ao *ao, const uint8_t *data, int len)
@@ -273,6 +363,11 @@ index 0000000..09c36bb
 +            done += n;
 +        }
 +        p->written_ns += payload_duration_ns(p->es + first, (int)(p->es_len - first));
++        if (p->atmos < 0) {
++            int found = frame_atmos(p->es + first, (int)(p->es_len - first));
++            if (found >= 0 || ++p->atmos_tries >= 16)
++                p->atmos = found > 0;
++        }
 +        p->bursts++;
 +        i += 8 + padded;
 +    }
@@ -465,7 +560,19 @@ index 0000000..09c36bb
 +
 +    pull(ao, now);
 +
-+    if (!p->session && !p->creating && p->es_len > 0)
++    // Only Dolby Atmos goes through AVPlayer; any other Dolby Digital Plus
++    // is decoded to PCM as before (5.1), which is what the viewer asked
++    // for: one path that is new only where it brings something.
++    if (p->atmos == 0) {
++        p->failed = true;
++        atomic_store(&pcm_until_ns, mp_time_ns() + PCM_HANDOFF_NS);
++        MP_WARN(ao, "not Dolby Atmos: decoding this track to PCM\n");
++        teardown_session(p);
++        ao_request_reload(ao);
++        return;
++    }
++
++    if (!p->session && !p->creating && p->es_len > 0 && p->atmos == 1)
 +        create_session(ao);
 +
 +    serve(ao);
@@ -520,7 +627,9 @@ index 0000000..09c36bb
 +    }
 +    if (p->playing && now - p->logged_ns > MP_TIME_S_TO_NS(10)) {
 +        p->logged_ns = now;
-+        MP_WARN(ao, "playhead %.2f s, written %.2f s, least lead %.2f s, empty pulls %d, waits %d, held %lld KB\n",
++        // Said only when something happened: a quiet minute is not news.
++        bool notable = p->waits || p->empty_pulls || p->min_lead_ns < MP_TIME_MS_TO_NS(1000);
++        mp_msg(ao->log, notable ? MSGL_WARN : MSGL_V, "playhead %.2f s, written %.2f s, least lead %.2f s, empty pulls %d, waits %d, held %lld KB\n",
 +                playhead_ns(p) / 1e9, p->written_ns / 1e9, p->min_lead_ns / 1e9, p->empty_pulls, p->waits,
 +                (long long)(p->es_len / 1024));
 +        p->min_lead_ns = INT64_MAX;
@@ -636,7 +745,7 @@ index 0000000..09c36bb
 +        AVAssetResourceLoadingDataRequest *dr = request.dataRequest;
 +        if (p->requests_logged < 12) {
 +            p->requests_logged++;
-+            MP_WARN(ao, "AVPlayer asks: info %d, offset %lld, length %ld, to end %d, %.0f ms after made, %lld bytes written\n",
++            MP_VERBOSE(ao, "AVPlayer asks: info %d, offset %lld, length %ld, to end %d, %.0f ms after made, %lld bytes written\n",
 +                    info != nil, dr ? (long long)dr.requestedOffset : -1LL, dr ? (long)dr.requestedLength : -1L,
 +                    dr ? (int)dr.requestsAllDataToEndOfResource : 0,
 +                    (mp_time_ns() - p->created_ns) / 1e6, (long long)(p->es_base + p->es_len));
@@ -656,7 +765,7 @@ index 0000000..09c36bb
 +{
 +    if (ao) {
 +        struct priv *p = ao->priv;
-+        MP_WARN(ao, "AVPlayer cancels a request at %lld, %.0f ms after made\n",
++        MP_VERBOSE(ao, "AVPlayer cancels a request at %lld, %.0f ms after made\n",
 +                (long long)request.dataRequest.currentOffset, (mp_time_ns() - p->created_ns) / 1e6);
 +    }
 +    [pending removeObject:request];
@@ -676,6 +785,12 @@ index 0000000..09c36bb
 +        MP_VERBOSE(ao, "only Dolby Digital Plus passthrough\n");
 +        return CONTROL_ERROR;
 +    }
++    // For the whole handoff, not just the first refusal: mpv's own list
++    // (after "avplayer,") names this output again after avfoundation.
++    if (mp_time_ns() < atomic_load(&pcm_until_ns)) {
++        MP_VERBOSE(ao, "this track is decoded to PCM\n");
++        return CONTROL_ERROR;
++    }
 +    if (mp_time_ns() < atomic_load(&refused_until_ns)) {
 +        MP_WARN(ao, "refusing Dolby Digital Plus after a recent failure\n");
 +        return CONTROL_ERROR;
@@ -693,6 +808,7 @@ index 0000000..09c36bb
 +    dispatch_source_set_event_handler(p->timer, ^{ tick(ao); });
 +
 +    p->min_lead_ns = INT64_MAX;
++    p->atmos = -1;
 +    p->loader = [[MPAVPLoader alloc] init];
 +    p->loader->ao = ao;
 +    p->loader->pending = [[NSMutableArray alloc] init];
@@ -705,7 +821,7 @@ index 0000000..09c36bb
 +    // Two seconds of bursts may be in flight in mpv's buffer.
 +    ao->device_buffer = ao->samplerate * 2;
 +
-+    MP_WARN(ao, "Dolby Digital Plus passthrough output ready (%d Hz carrier)\n", ao->samplerate);
++    MP_VERBOSE(ao, "Dolby Digital Plus passthrough output ready (%d Hz carrier)\n", ao->samplerate);
 +    return CONTROL_OK;
 +}
 +
