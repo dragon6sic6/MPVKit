@@ -1,0 +1,51 @@
+--- a/libavcodec/libzvbi-teletextdec.c
++++ b/libavcodec/libzvbi-teletextdec.c
+@@ -80,6 +80,9 @@
+     int             last_pgno;
+     int             last_p5;
+     int             last_ass_alignment;
++    /* MindTV, 13 Dec 2026: the last subtitle text sent, per page. */
++    int             last_text_pgno;
++    char           *last_text;
+ } TeletextContext;
+ 
+ static int my_ass_subtitle_header(AVCodecContext *avctx)
+@@ -409,6 +412,21 @@
+      * text, nothing reached the player and the previous line stayed up
+      * until the next one: "Du är kass på det!" 10 s instead of 3, the last
+      * line of a programme through the break. */
++    /* MindTV, 13 Dec 2026: a subtitle page that comes again unchanged is
++     * not a new line. TV4 sent a page twice at the same time stamp; mpv
++     * keeps both events (one cannot end the other at the same start), and
++     * the two lines stood twice on the screen, four lines in all. */
++    if (is_subtitle_page && ctx->last_text && ctx->last_text_pgno == page->pgno &&
++        !strcmp(ctx->last_text, buf.str)) {
++        av_bprint_finalize(&buf, NULL);
++        return 1;
++    }
++    if (is_subtitle_page) {
++        av_freep(&ctx->last_text);
++        ctx->last_text = av_strdup(buf.str);
++        ctx->last_text_pgno = page->pgno;
++    }
++
+     if (buf.len || is_subtitle_page) {
+         sub_rect->type = SUBTITLE_ASS;
+         sub_rect->ass = ff_ass_get_dialog(ctx->readorder++, 0, is_subtitle_page ? "Subtitle" : "Teletext", NULL, buf.str);
+@@ -579,6 +597,8 @@
+                 if (res < 0) {
+                     av_freep(&cur_page->sub_rect);
+                     ctx->handler_ret = res;
++                } else if (res == 1) {
++                    av_freep(&cur_page->sub_rect); /* unchanged, MindTV */
+                 } else {
+                     ctx->pages[ctx->nb_pages++] = *cur_page;
+                 }
+@@ -790,6 +810,7 @@
+     ctx->pts = AV_NOPTS_VALUE;
+     ctx->last_pgno = -1;
+     ctx->last_ass_alignment = 2;
++    av_freep(&ctx->last_text);
+     memset(ctx->subtitle_map, 0, sizeof(ctx->subtitle_map));
+     if (!(avctx->flags2 & AV_CODEC_FLAG2_RO_FLUSH_NOOP))
+         ctx->readorder = 0;
