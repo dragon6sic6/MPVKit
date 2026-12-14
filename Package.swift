@@ -167,8 +167,8 @@ let package = Package(
 
         .binaryTarget(
             name: "Libavcodec",
-            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.3/Libavcodec.xcframework.zip",
-            checksum: "fc941b165ffe63aa4c8bc615036c92bc5e2458a1e0178f7164fc3e1e6d02b81d"
+            url: "https://github.com/dragon6sic6/MPVKit/releases/download/1.0.0-mindtv.4/Libavcodec.xcframework.zip",
+            checksum: "1ec5e56ef4cd6593c1ef85c081e4d18c5d9cd01a83a1769ec0a0c06173953d2b"
         ),
         .binaryTarget(
             name: "Libavdevice",

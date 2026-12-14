@@ -1,0 +1,33 @@
+--- a/libavcodec/libzvbi-teletextdec.c
++++ b/libavcodec/libzvbi-teletextdec.c
+@@ -234,7 +234,7 @@
+     return 0;
+ }
+ 
+-static void bprint_color(const char *type, AVBPrint *buf, vbi_page *page, unsigned ci)
++static av_unused void bprint_color(const char *type, AVBPrint *buf, vbi_page *page, unsigned ci)
+ {
+     int r = VBI_R(page->color_map[ci]);
+     int g = VBI_G(page->color_map[ci]);
+@@ -273,14 +273,13 @@
+     for (i = start; i < end; i++) {
+         uint16_t out = IS_TXT_SPACE(row[i]) ? 32 : row[i].unicode;
+ 
+-        if (*cur_color != row[i].foreground) {
+-            bprint_color("c", buf, page, row[i].foreground);
+-            *cur_color = row[i].foreground;
+-        }
+-        if (*cur_back_color != row[i].background) {
+-            bprint_color("3c", buf, page, row[i].background);
+-            *cur_back_color = row[i].background;
+-        }
++        /* MindTV, 14 Dec 2026: no colours. Teletext names the speaker by
++         * colour (yellow, cyan, green on white); subtitles in the app are
++         * one colour, as on a film or the channel's own burnt-in text, and
++         * the viewer's colour and box apply. The page's rows and positions
++         * stay as they are. */
++        (void)cur_color;
++        (void)cur_back_color;
+ 
+         if (out == 32) {
+             av_bprintf(buf, "\\h");
