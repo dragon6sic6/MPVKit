@@ -5,7 +5,7 @@
  }
  
 -static void bprint_color(const char *type, AVBPrint *buf, vbi_page *page, unsigned ci)
-+static av_unused void bprint_color(const char *type, AVBPrint *buf, vbi_page *page, unsigned ci)
++av_unused static void bprint_color(const char *type, AVBPrint *buf, vbi_page *page, unsigned ci)
  {
      int r = VBI_R(page->color_map[ci]);
      int g = VBI_G(page->color_map[ci]);
